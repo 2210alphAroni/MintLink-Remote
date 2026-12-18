@@ -1,6 +1,8 @@
 package com.roni.mintlink.net
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -52,7 +54,9 @@ class ReplyMailbox {
             while (true) {
                 val message = try {
                     channel.receive()
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ClosedReceiveChannelException) {
                     throw ConnectionClosedException(
                         closedReason ?: "Connection to the laptop ended",
                     )
