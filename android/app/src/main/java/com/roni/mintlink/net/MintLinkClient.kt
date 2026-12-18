@@ -6,16 +6,19 @@ import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.os.Environment
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -34,8 +37,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 data class DiscoveredLaptop(val name: String, val ip: String, val version: String)
 
@@ -221,8 +222,9 @@ class MintLinkClient(
                 socket = sslSocket
                 output = sslSocket.outputStream
                 startReader(sslSocket)
+                val helloReply = expectMessage(setOf("hello_ok"), 8000)
                 send(Protocol.hello(phoneName))
-                val hello = awaitMessage(setOf("hello_ok"), 8000)
+                val hello = helloReply.await()
                     ?: throw IllegalStateException("Laptop did not answer")
                 val screen = hello.optJSONObject("screen")
                 val warnings = mutableListOf<String>()
@@ -252,8 +254,9 @@ class MintLinkClient(
 
     /** Returns the device token on success. */
     suspend fun pair(code: String): String {
+        val expected = expectMessage(setOf("pair_ok", "error"), 10000)
         send(Protocol.pair(code, phoneName))
-        val reply = awaitMessage(setOf("pair_ok", "error"), 10000)
+        val reply = expected.await()
             ?: throw IllegalStateException("Laptop did not answer the pairing code")
         if (reply.optString("t") == "error") {
             throw IllegalStateException(
@@ -265,8 +268,9 @@ class MintLinkClient(
     }
 
     suspend fun auth(token: String) {
+        val expected = expectMessage(setOf("auth_ok", "error"), 10000)
         send(Protocol.auth(token, phoneName))
-        val reply = awaitMessage(setOf("auth_ok", "error"), 10000)
+        val reply = expected.await()
             ?: throw IllegalStateException("Laptop did not answer")
         if (reply.optString("t") == "error") {
             throw IllegalStateException(
@@ -362,17 +366,22 @@ class MintLinkClient(
 
     // ---- Receiving ---------------------------------------------------------
 
-    private suspend fun awaitMessage(types: Set<String>, timeoutMs: Long): JSONObject? =
-        withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { continuation ->
-                val job = scope.launch {
-                    _messages.collect { message ->
-                        if (message.optString("t") in types && continuation.isActive) {
-                            continuation.resume(message)
-                        }
-                    }
-                }
-                continuation.invokeOnCancellation { job.cancel() }
+    /**
+     * Starts listening for a reply BEFORE the request is sent.
+     *
+     * The message flow has no replay, so a fast reply that arrives
+     * before a collector subscribes would be lost and the caller would
+     * time out even though the laptop answered (this broke pairing on
+     * a real phone). UNDISPATCHED subscribes synchronously, so the
+     * listener is in place before send() runs.
+     */
+    private fun expectMessage(
+        types: Set<String>,
+        timeoutMs: Long,
+    ): Deferred<JSONObject?> =
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(timeoutMs) {
+                _messages.first { it.optString("t") in types }
             }
         }
 
