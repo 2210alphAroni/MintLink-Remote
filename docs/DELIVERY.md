@@ -102,3 +102,28 @@ behaviour were **not** tested on real devices in this package.
 - License: MIT, Copyright (c) 2026 Nabinur Islam Roni (changeable before
   publishing — see README).
 - Protocol details: `docs/PROTOCOL.md`.
+
+## v1.1.0 (2026-12-18, pairing fix)
+
+Root cause of "Laptop did not answer the pairing code": the phone app
+wrote the pairing code to the socket from the Android main thread,
+Android blocked the write (NetworkOnMainThreadException), and the
+error was silently swallowed, so the code never reached the laptop.
+v1.1.0 sends all socket writes through an IO writer queue, uses a
+buffered reply mailbox, retries pairing once after reconnect (the
+laptop returns the same token for the same code+phone within 60s),
+and the receiver logs every attempt to agent.log and shows
+"Last phone attempt" in its window.
+
+| File | Version | Size | SHA-256 |
+|---|---|---|---|
+| `MintLink-Remote-v1.1.0.apk` | 1.1.0 (versionCode 3) | 1,205,650 bytes | `90becac60209dbaeec50f5b2681741e6e3f077816edf029fb857f3d6fd7f0e20` |
+| `mintlink-remote_1.1.0_all.deb` | 1.1.0 | 22,872 bytes | `a794c0d9d41a6b87f7a419c6b05ea5012d386f97c84db123c5b4909e45bc0b60` |
+| `mintlink-remote-1.1.0.tar.gz` | 1.1.0 | 31,925 bytes | `8d72d6792dd1165a37a61449eb540bab2a2a36a4eec939f97b619647864da25d` |
+
+GitHub: f05941a (v1.1.0) + 93bd069 (mailbox timeout fix), verified by
+read-back. Receiver tests 18/18. Android unit tests run manually via
+JUnitCore: 18/19 before the mailbox timeout fix; the one failure was
+that timeout bug, fixed and recompiled in the release build (Gradle
+test executor timed out twice on this machine, so the Gradle test
+task itself did not complete).
