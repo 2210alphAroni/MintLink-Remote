@@ -6,6 +6,7 @@ and buttons to make a new code, disconnect the phone, or remove all
 paired phones. Talks to the agent over its loopback control socket.
 """
 import os
+import subprocess
 import sys
 import tkinter as tk
 from tkinter import messagebox
@@ -165,7 +166,28 @@ class MintLinkWindow:
         self.refresh()
 
 
+def _ensure_agent_running():
+    """Start the agent service if it is not answering yet.
+
+    Opening the status window is the user's signal that they want to
+    connect, so they should never have to start the agent by hand.
+    """
+    try:
+        control_request("status")
+        return
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            ["systemctl", "--user", "enable", "--now", "mintlink"],
+            timeout=15, check=False,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
 def main():
+    _ensure_agent_running()
     root = tk.Tk()
     MintLinkWindow(root)
     root.mainloop()

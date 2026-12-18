@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build mintlink-remote_1.0.0_all.deb and mintlink-remote-1.0.0.tar.gz
+# Build the MintLink Remote receiver .deb and .tar.gz packages
 # into ~/workspace/your_files/mint-remote/ (override with $1).
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$HOME/workspace/your_files/mint-remote}"
 mkdir -p "$OUT_DIR"
@@ -60,6 +60,11 @@ exit 0
 EOF
 chmod 0755 "$ROOT/DEBIAN/postinst"
 find "$ROOT" -type d -exec chmod 0755 {} +
+# Every installed file must be readable by the normal user who runs the
+# agent and the status window (v1.0.0 shipped 0660 root files, so the
+# window silently failed to open).
+find "$ROOT/usr" -type f -exec chmod 0644 {} +
+chmod 0755 "$ROOT/usr/bin/mintlink-agent" "$ROOT/usr/bin/mintlink-gui"
 dpkg-deb --build --root-owner-group "$ROOT" \
     "$OUT_DIR/mintlink-remote_${VERSION}_all.deb"
 
@@ -71,6 +76,8 @@ cp "$AGENT_DIR/mintlink-agent" "$AGENT_DIR/mintlink-gui" \
    "$AGENT_DIR/install.sh" "$AGENT_DIR/uninstall.sh" \
    "$AGENT_DIR/README.md" "$AGENT_DIR/requirements.txt" "$STAGE/"
 find "$STAGE" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+find "$STAGE" -type d -exec chmod 0755 {} +
+find "$STAGE" -type f -exec chmod 0644 {} +
 chmod +x "$STAGE/mintlink-agent" "$STAGE/mintlink-gui" \
     "$STAGE/install.sh" "$STAGE/uninstall.sh" "$STAGE/packaging/build-packages.sh"
 tar -czf "$OUT_DIR/mintlink-remote-$VERSION.tar.gz" -C "$WORK" \
