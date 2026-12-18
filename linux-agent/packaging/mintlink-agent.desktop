@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MintLink Remote Agent
+Comment=Start the MintLink Remote agent at login
+Exec=systemctl --user start mintlink
+Icon=mintlink
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""MintLink Remote status window (Tkinter).
+
+Shows the pairing code and fingerprint code, which phone is connected,
+and buttons to make a new code, disconnect the phone, or remove all
+paired phones. Talks to the agent over its loopback control socket.
+"""
+import os
+import sys
+import tkinter as tk
+from tkinter import messagebox
+
+for _candidate in (
+    os.path.dirname(os.path.abspath(__file__)),
+    os.path.expanduser("~/.local/share/mintlink"),
+    "/usr/lib/mintlink",
+):
+    if os.path.isdir(os.path.join(_candidate, "mintlink_agent")):
+        sys.path.insert(0, _candidate)
+        break
+
+from mintlink_agent.__main__ import control_request  # noqa: E402
+
+CREAM = "#FAF6EC"
+OLIVE = "#4A5D23"
+OLIVE_SOFT = "#556B2F"
+INK = "#2E3324"
+MUTED = "#6B705C"
+CARD = "#FFFFFF"
+LINE = "#E3DCC8"
+
+
+class MintLinkWindow:
+    def __init__(self, root):
+        self.root = root
+        root.title("MintLink Remote")
+        root.configure(bg=CREAM)
+        root.minsize(420, 560)
+        self._build()
+        self.refresh()
+        root.after(1000, self._tick)
+
+    def _label(self, parent, text, size=12, bold=False, color=INK, **kw):
+        label = tk.Label(parent, text=text, bg=kw.pop("bg", CREAM), fg=color,
+                         font=("Sans", size, "bold" if bold else "normal"),
+                         wraplength=kw.pop("wraplength", 380),
+                         justify=kw.pop("justify", "center"), **kw)
+        return label
+
+    def _button(self, parent, text, command, primary=False):
+        return tk.Button(
+            parent, text=text, command=command, relief="flat", cursor="hand2",
+            font=("Sans", 12, "bold" if primary else "normal"),
+            bg=OLIVE if primary else CARD, fg="#FFFFFF" if primary else OLIVE,
+            activebackground=OLIVE_SOFT,
+            activeforeground="#FFFFFF" if primary else OLIVE,
+            highlightthickness=1, highlightbackground=LINE, padx=14, pady=9)
+
+    def _build(self):
+        pad = {"padx": 24}
+        self._label(self.root, "MintLink Remote", 22, bold=True,
+                    color=OLIVE).pack(pady=(22, 2), **pad)
+        self._label(self.root, "Control this laptop from your phone "
+                               "(same Wi-Fi).", 11, color=MUTED).pack(**pad)
+
+        card = tk.Frame(self.root, bg=CARD, highlightthickness=1,
+                        highlightbackground=LINE)
+        card.pack(fill="x", pady=(18, 12), **pad)
+        self._label(card, "Pairing code — type this on your phone", 11,
+                    color=MUTED, bg=CARD).pack(pady=(14, 0))
+        self.code_label = self._label(card, "------", 40, bold=True,
+                                      color=OLIVE, bg=CARD)
+        self.code_label.pack()
+        self.code_note = self._label(card, "", 10, color=MUTED, bg=CARD)
+        self.code_note.pack(pady=(0, 6))
+        self.fingerprint_label = self._label(card, "", 12, bg=CARD)
+        self.fingerprint_label.pack(pady=(0, 14))
+
+        self.laptop_label = self._label(self.root, "", 12)
+        self.laptop_label.pack(**pad)
+        self.connected_label = self._label(self.root, "No phone connected",
+                                           13, bold=True, color=OLIVE)
+        self.connected_label.pack(pady=(4, 2), **pad)
+        self.warning_label = self._label(self.root, "", 10, color="#8A5A12")
+        self.warning_label.pack(**pad)
+
+        buttons = tk.Frame(self.root, bg=CREAM)
+        buttons.pack(pady=(14, 6), **pad)
+        self._button(buttons, "New code", self.new_code,
+                     primary=True).pack(side="left", padx=4)
+        self._button(buttons, "Disconnect phone",
+                     self.disconnect).pack(side="left", padx=4)
+        self._button(self.root, "Remove all paired phones",
+                     self.revoke_all).pack(pady=(2, 12))
+
+        self._label(
+            self.root,
+            "How to connect: open MintLink on your phone, choose this "
+            "laptop, check the fingerprint code matches, then type the "
+            "pairing code. After pairing once, your phone connects by "
+            "itself next time.", 10, color=MUTED).pack(pady=(0, 20), **pad)
+
+    def _tick(self):
+        self.refresh()
+        self.root.after(1000, self._tick)
+
+    def refresh(self):
+        try:
+            status = control_request("status")
+        except Exception:
+            self.code_label.config(text="------")
+            self.code_note.config(
+                text="The MintLink agent is not running. Start it with: "
+                     "systemctl --user start mintlink")
+            self.connected_label.config(text="Agent not running")
+            return
+        code = status.get("pair_code")
+        if code:
+            self.code_label.config(text="%s %s" % (code[:3], code[3:]))
+            left = status.get("pair_seconds_left") or 0
+            self.code_note.config(
+                text="Valid for %d:%02d more. One phone, one use."
+                     % (left // 60, left % 60))
+        else:
+            self.code_label.config(text="------")
+            self.code_note.config(text="Code expired. Tap New code.")
+        self.fingerprint_label.config(
+            text="Fingerprint code: %s" % status.get("fingerprint", ""))
+        self.laptop_label.config(
+            text="%s  ·  %s" % (status.get("name", ""), status.get("ip", "")))
+        connected = status.get("connected")
+        self.connected_label.config(
+            text=("Connected: %s" % connected) if connected
+            else "No phone connected")
+        warnings = status.get("warnings") or []
+        self.warning_label.config(text="\n".join(warnings))
+
+    def new_code(self):
+        try:
+            control_request("new_code")
+        except Exception as exc:
+            messagebox.showerror("MintLink Remote",
+                                 "Could not make a new code: %s" % exc)
+        self.refresh()
+
+    def disconnect(self):
+        try:
+            control_request("disconnect")
+        except Exception as exc:
+            messagebox.showerror("MintLink Remote",
+                                 "Could not disconnect: %s" % exc)
+        self.refresh()
+
+    def revoke_all(self):
+        if not messagebox.askyesno(
+                "Remove all paired phones?",
+                "Every paired phone will have to pair again with a new "
+                "code. Continue?"):
+            return
+        try:
+            control_request("revoke_all")
+        except Exception as exc:
+            messagebox.showerror("MintLink Remote",
+                                 "Could not remove phones: %s" % exc)
+        self.refresh()
+
+
+def main():
+    root = tk.Tk()
+    MintLinkWindow(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

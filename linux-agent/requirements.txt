@@ -1,0 +1,4 @@
+# MintLink Remote agent needs no pip packages.
+# System (apt) dependencies on Linux Mint / Ubuntu / Debian:
+#   python3 python3-pil python3-xlib xdotool xclip python3-tk openssl
+# install.sh checks and installs these for you.

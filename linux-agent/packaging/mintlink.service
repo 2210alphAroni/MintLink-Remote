@@ -1,0 +1,12 @@
+[Unit]
+Description=MintLink Remote agent (phone control for this laptop)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/mintlink-agent run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

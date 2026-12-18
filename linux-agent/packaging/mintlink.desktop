@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MintLink Remote
+Comment=Show the pairing code to control this laptop from your phone
+Exec=mintlink-gui
+Icon=mintlink
+Terminal=false
+Categories=Utility;Network;
+Keywords=remote;phone;control;mintlink;

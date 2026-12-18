@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""MintLink Remote agent launcher (source-tree / ~/.local install)."""
+import os
+import sys
+
+for _candidate in (
+    os.path.dirname(os.path.abspath(__file__)),
+    os.path.expanduser("~/.local/share/mintlink"),
+    "/usr/lib/mintlink",
+):
+    if os.path.isdir(os.path.join(_candidate, "mintlink_agent")):
+        sys.path.insert(0, _candidate)
+        break
+
+from mintlink_agent.__main__ import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

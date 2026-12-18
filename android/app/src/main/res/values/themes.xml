@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base window theme; the Compose theme draws everything inside. -->
+    <style name="Theme.MintLink" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FAF6EC</item>
+        <item name="android:statusBarColor">#FAF6EC</item>
+        <item name="android:navigationBarColor">#FAF6EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
