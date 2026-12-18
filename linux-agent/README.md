@@ -1,4 +1,4 @@
-# MintLink Remote — Linux Mint agent (v1.0.0)
+# MintLink Remote — Linux Mint agent (v1.1.0)
 
 The laptop half of MintLink Remote: your phone (same Wi-Fi) sees and
 controls this Linux Mint laptop — screen, mouse, keyboard, Bangla text,
@@ -22,7 +22,7 @@ Run `./uninstall.sh` to remove it.
 Option B — Debian package:
 
 ```sh
-sudo apt install ./mintlink-remote_1.0.0_all.deb
+sudo apt install ./mintlink-remote_1.1.0_all.deb
 systemctl --user enable --now mintlink
 mintlink-gui
 ```

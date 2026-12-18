@@ -2,7 +2,7 @@
 
 Control your Linux Mint laptop fully from your Android phone on the same Wi-Fi — live screen, mouse, keyboard (including Bangla text), terminal, apps, clipboard, files, and Bangla voice commands. No cloud, no account, no internet relay.
 
-**Version 1.0.0** · Android package `com.roni.mintlink`
+**Version 1.1.0** · Android package `com.roni.mintlink`
 
 MintLink Remote was built for a laptop with many broken keys: the phone becomes the screen viewer, mouse, and keyboard, so every part of the laptop stays usable from one place.
 
@@ -63,17 +63,17 @@ The full wire format is documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ### 1. Receiver on the laptop
 
-**Option A — `.deb` package:** double-click `mintlink-remote_1.0.0_all.deb` and choose *Install Package*, or from a terminal:
+**Option A — `.deb` package:** double-click `mintlink-remote_1.1.0_all.deb` and choose *Install Package*, or from a terminal:
 
 ```bash
-sudo apt install ./mintlink-remote_1.0.0_all.deb
+sudo apt install ./mintlink-remote_1.1.0_all.deb
 ```
 
 **Option B — tar.gz:** extract and run the installer:
 
 ```bash
-tar -xzf mintlink-remote-1.0.0.tar.gz
-cd mintlink-remote-1.0.0
+tar -xzf mintlink-remote-1.1.0.tar.gz
+cd mintlink-remote-1.1.0
 ./install.sh
 ```
 
@@ -88,7 +88,7 @@ Then open **MintLink** from the Mint menu. The receiver window shows the laptop 
 
 ### 2. App on the phone
 
-Copy `MintLink-Remote-v1.0.0.apk` to the phone and open it. Android will ask to allow installing from that app (Files, browser, etc.) — allow it for this install. The app needs no account and no internet access for the remote control itself.
+Copy `MintLink-Remote-v1.1.0.apk` to the phone and open it. Android will ask to allow installing from that app (Files, browser, etc.) — allow it for this install. The app needs no account and no internet access for the remote control itself.
 
 A full step-by-step guide in Bangla is in [docs/SETUP-BANGLA.md](docs/SETUP-BANGLA.md).
 
@@ -174,10 +174,10 @@ cd linux-agent
 ## Honest limits
 
 - **Same Wi-Fi only.** There is no internet/remote access by design; outside the home network the app cannot reach the laptop.
-- **The laptop must be on and awake.** A switched-off, sleeping, or locked laptop cannot be controlled; the phone cannot wake it in v1.0.0.
+- **The laptop must be on and awake.** A switched-off, sleeping, or locked laptop cannot be controlled; the phone cannot wake it in v1.1.0.
 - **Wayland sessions are limited.** Screen capture and input injection are built for X11. On Wayland, parts of the control may not work; the receiver reports the session type and warnings. Linux Mint's default Cinnamon session is X11.
 - **Picture is a compressed stream**, not a perfect mirror: fine text may need pinch-zoom, and fast motion (games, video) will not be smooth. This is a control tool, not a game-streaming tool.
-- **One phone at a time** controls the laptop in v1.0.0.
+- **One phone at a time** controls the laptop in v1.1.0.
 - **File size cap:** 200 MiB per file.
 - Voice commands recognise a fixed set of Bangla commands (listed in the Bangla guide); they are not open-ended dictation. Typing long Bangla text works through the phone keyboard.
 

@@ -287,7 +287,7 @@ fun FooterNote(strings: Strings) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "${strings.version} 1.0.0",
+            "${strings.version} 1.1.0",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

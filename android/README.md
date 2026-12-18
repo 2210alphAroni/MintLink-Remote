@@ -1,7 +1,7 @@
 # MintLink Remote — Android app
 
 Native Kotlin + Jetpack Compose client for the MintLink receiver.
-Package `com.roni.mintlink`, version 1.0.0. See `../docs/PROTOCOL.md`
+Package `com.roni.mintlink`, version 1.1.0. See `../docs/PROTOCOL.md`
 for the wire protocol and `../docs/SETUP-BANGLA.md` for the user guide.
 
 ## Build

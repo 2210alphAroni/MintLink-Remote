@@ -32,8 +32,8 @@ MintLink Remote দিয়ে তুমি **ফোন থেকে তোম�
 - [ ] তোমার Linux Mint ল্যাপটপ, চালু অবস্থায়।
 - [ ] তোমার Android ফোন।
 - [ ] বাসার Wi-Fi — ফোন আর ল্যাপটপ দুটোই ওই একই Wi-Fi-তে যুক্ত।
-- [ ] ল্যাপটপের জন্য receiver file: `mintlink-remote_1.0.0_all.deb` (অথবা `mintlink-remote-1.0.0.tar.gz`)।
-- [ ] ফোনের জন্য app file: `MintLink-Remote-v1.0.0.apk`।
+- [ ] ল্যাপটপের জন্য receiver file: `mintlink-remote_1.1.0_all.deb` (অথবা `mintlink-remote-1.1.0.tar.gz`)।
+- [ ] ফোনের জন্য app file: `MintLink-Remote-v1.1.0.apk`।
 - [ ] ল্যাপটপের নিজের password — install-এর সময় ল্যাপটপে নিজে টাইপ করবে। **এই password কখনো চ্যাটে লিখবে না, কাউকে দেবে না।**
 
 ---
@@ -44,7 +44,7 @@ MintLink Remote দিয়ে তুমি **ফোন থেকে তোম�
 
 ### উপায় ক: `.deb` file দিয়ে (সহজ)
 
-1. `mintlink-remote_1.0.0_all.deb` file-টা ল্যাপটপে নাও (Downloads ফোল্ডারে রাখলেই চলবে)।
+1. `mintlink-remote_1.1.0_all.deb` file-টা ল্যাপটপে নাও (Downloads ফোল্ডারে রাখলেই চলবে)।
 2. File-টার ওপর **double-click** করো।
 3. একটা জানালা খুলবে। সেখানে **Install Package** বাটনে ক্লিক করো।
 4. ল্যাপটপ তোমার password চাইবে। **ল্যাপটপের কিবোর্ডে নিজে টাইপ করো।** (ভাঙা বাটনে সমস্যা হলে, আপাতত একটা USB কিবোর্ড লাগিয়ে নিতে পারো — শুধু এই একবারের জন্য।)
@@ -52,14 +52,14 @@ MintLink Remote দিয়ে তুমি **ফোন থেকে তোম�
 
 ### উপায় খ: `tar.gz` file দিয়ে (terminal দিয়ে)
 
-1. `mintlink-remote-1.0.0.tar.gz` file-টা ল্যাপটপের Downloads ফোল্ডারে রাখো।
+1. `mintlink-remote-1.1.0.tar.gz` file-টা ল্যাপটপের Downloads ফোল্ডারে রাখো।
 2. Terminal খোলো: কিবোর্ডে `Ctrl+Alt+T` চাপো। (ভাঙা বাটনের জন্য না পারলে, মেনু থেকে Terminal খুঁজে খোলো।)
 3. নিচের লাইনগুলো একটা একটা করে টাইপ করে Enter চাপো:
 
 ```bash
 cd ~/Downloads
-tar -xzf mintlink-remote-1.0.0.tar.gz
-cd mintlink-remote-1.0.0
+tar -xzf mintlink-remote-1.1.0.tar.gz
+cd mintlink-remote-1.1.0
 ./install.sh
 ```
 
@@ -85,7 +85,7 @@ cd mintlink-remote-1.0.0
 
 ## ৪. ধাপ ২ — ফোনে app (APK) install করা
 
-1. `MintLink-Remote-v1.0.0.apk` file-টা ফোনে নাও (WhatsApp, USB cable, যেভাবে সুবিধা)।
+1. `MintLink-Remote-v1.1.0.apk` file-টা ফোনে নাও (WhatsApp, USB cable, যেভাবে সুবিধা)।
 2. ফোনের **Files** app দিয়ে file-টা খোঁজো, তারপর ওটার ওপর ট্যাপ করো।
 3. Android হয়তো বলবে: এই app থেকে install করার অনুমতি নেই। তখন **Settings**-এ গিয়ে ওই app-এর (Files) জন্য **"Allow from this source"** / "অজানা app install-এর অনুমতি" চালু করে দাও।
    - এটা শুধু এই একবারের জন্য লাগবে।

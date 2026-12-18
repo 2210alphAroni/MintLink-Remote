@@ -17,7 +17,7 @@ object Protocol {
     const val DISCOVERY_MAGIC = "MINTLINK_DISCOVER_V1"
     const val MAX_FRAME_BYTES = 16 * 1024 * 1024
     const val MAX_FILE_BYTES = 200L * 1024 * 1024
-    const val APP_VERSION = "1.0.0"
+    const val APP_VERSION = "1.1.0"
 
     sealed interface Frame {
         data class Json(val message: JSONObject) : Frame

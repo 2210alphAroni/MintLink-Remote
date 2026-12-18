@@ -1,6 +1,6 @@
 """MintLink Remote — Linux Mint receiver agent."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 VERSION = __version__
 DEFAULT_PORT = 47820
 DISCOVERY_PORT = 47821

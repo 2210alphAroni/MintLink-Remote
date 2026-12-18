@@ -3,7 +3,7 @@
 # into ~/workspace/your_files/mint-remote/ (override with $1).
 set -euo pipefail
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-$HOME/workspace/your_files/mint-remote}"
 mkdir -p "$OUT_DIR"

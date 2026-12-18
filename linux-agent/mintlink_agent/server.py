@@ -6,6 +6,7 @@ pair or authenticate while one is connected is rejected with a clear
 the laptop user can disconnect it from the agent window).
 """
 import datetime
+import hashlib
 import json
 import os
 import secrets
@@ -13,6 +14,7 @@ import socket
 import ssl
 import threading
 import time
+import traceback
 import uuid
 
 from . import CONTROL_PORT, DEFAULT_PORT, DISCOVERY_PORT, VERSION, config
@@ -28,6 +30,11 @@ from .protocol import (FrameReader, ProtocolError, encode_data, encode_json,
                        encode_video, parse_json_frame)
 
 CHUNK = 64 * 1024
+INTERNAL_MESSAGE = ("The laptop hit an internal error. Check the MintLink "
+                    "window / agent.log.")
+# A phone whose pair_ok reply was lost may retry with the same (already
+# consumed) code + device name for this long and get the same token back.
+PAIR_RETRY_TTL_SECONDS = 60
 
 
 class Connection:
@@ -42,6 +49,9 @@ class Connection:
         self.stream = {"on": False, "quality": 70, "fps": 15, "scale": 0.75}
         self._stream_thread = None
         self.upload = None  # dict: id, name, size, received, fh, tmp_path
+        # Set when a specific close reason (error/kicked) was already
+        # recorded, so generic disconnect handling does not overwrite it.
+        self._close_event_recorded = False
 
     def send_json(self, obj):
         self.send_raw(encode_json(obj))
@@ -49,8 +59,10 @@ class Connection:
     def send_error(self, code, message):
         try:
             self.send_json({"t": "error", "code": code, "message": message})
-        except OSError:
-            pass
+        except Exception as exc:  # best effort; never silent, never fatal
+            self.server._log("Could not send %s error to %s: %s: %s"
+                             % (code, self.server._addr_label(self),
+                                type(exc).__name__, exc))
 
     def send_raw(self, data):
         with self._send_lock:
@@ -102,6 +114,17 @@ class MintLinkServer:
         self._lock = threading.Lock()
         self._controller = None
         self._connections = set()
+        # Diagnostics: append-only log in the config dir plus the most
+        # recent phone event, shown in the MintLink window via status.
+        # Neither ever contains a pairing code or a device token.
+        self._log_path = os.path.join(self.config_dir, "agent.log")
+        self._log_lock = threading.Lock()
+        self._event_lock = threading.Lock()
+        self.last_event = ""
+        # Idempotent pairing retries, memory only:
+        # sha256(code + device name) -> (token, monotonic expiry).
+        self._pair_retries = {}
+        self._pair_retry_lock = threading.Lock()
         self._stop = threading.Event()
         self._listen_sock = None
         self._control_sock = None
@@ -109,6 +132,56 @@ class MintLinkServer:
         self.actual_port = None
         self.actual_control_port = None
         self.pairing.new_code()
+
+    # -- diagnostics (agent.log + last_event) ------------------------------
+    # Logging must never crash the server, and must never contain a
+    # pairing code or a device token: callers only pass result words,
+    # device names and addresses.
+    def _log(self, message):
+        try:
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with self._log_lock:
+                fd = os.open(self._log_path,
+                             os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    fh.write("%s %s\n" % (stamp, message))
+        except Exception:
+            pass
+
+    def _log_exception(self, context):
+        """Log the active exception with its full traceback."""
+        try:
+            detail = traceback.format_exc().rstrip()
+        except Exception:
+            detail = "(traceback unavailable)"
+        self._log("%s\n%s" % (context, detail))
+
+    def _set_event(self, text):
+        try:
+            stamp = datetime.datetime.now().strftime("%H:%M:%S")
+            with self._event_lock:
+                self.last_event = "%s %s" % (stamp, text)
+        except Exception:
+            pass
+
+    def _event(self, event_text, log_text=None):
+        """Record the last phone event for the window, and log it."""
+        self._set_event(event_text)
+        self._log(log_text if log_text is not None else event_text)
+
+    @staticmethod
+    def _device_label(msg):
+        device = msg.get("device") if isinstance(msg, dict) else None
+        if not isinstance(device, str) or not device.strip():
+            return "Phone"
+        return device.replace("\r", " ").replace("\n", " ").strip()[:80]
+
+    @staticmethod
+    def _addr_label(conn):
+        try:
+            return "%s:%s" % (conn.addr[0], conn.addr[1])
+        except Exception:
+            return "unknown address"
 
     # -- lifecycle --------------------------------------------------------
     def warnings(self):
@@ -125,21 +198,31 @@ class MintLinkServer:
         return result
 
     def start(self):
-        self._listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._listen_sock.bind((self.host, self.port))
-        self._listen_sock.listen(8)
-        self._listen_sock.settimeout(0.5)
-        self.actual_port = self._listen_sock.getsockname()[1]
-        self._start_control()
-        if self.discovery_port:
-            self._discovery = DiscoveryResponder(self.discovery_port, self.actual_port)
-            self._discovery.start()
-        threading.Thread(target=self._accept_loop, daemon=True,
-                         name="mintlink-accept").start()
+        try:
+            self._listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self._listen_sock.bind((self.host, self.port))
+            self._listen_sock.listen(8)
+            self._listen_sock.settimeout(0.5)
+            self.actual_port = self._listen_sock.getsockname()[1]
+            self._start_control()
+            if self.discovery_port:
+                self._discovery = DiscoveryResponder(self.discovery_port,
+                                                     self.actual_port)
+                self._discovery.start()
+            threading.Thread(target=self._accept_loop, daemon=True,
+                             name="mintlink-accept").start()
+        except Exception:
+            self._log_exception("Server failed to start")
+            raise
+        self._log("Server start: MintLink Remote %s, port %s, control "
+                  "port %s, session %s" % (VERSION, self.actual_port,
+                                           self.actual_control_port,
+                                           config.session_type()))
         return self
 
     def stop(self):
+        self._log("Server stop")
         self._stop.set()
         if self._discovery:
             self._discovery.stop()
@@ -190,7 +273,10 @@ class MintLinkServer:
                 client, _ = self._control_sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
+                if not self._stop.is_set():
+                    self._log("Control socket accept failed: %s: %s"
+                              % (type(exc).__name__, exc))
                 break
             threading.Thread(target=self._handle_control, args=(client,),
                              daemon=True).start()
@@ -205,13 +291,25 @@ class MintLinkServer:
                     break
                 data += chunk
             request = json.loads(data.decode("utf-8") or "{}")
-            if request.get("token") != self._control_token:
+            if not isinstance(request, dict) or \
+                    request.get("token") != self._control_token:
+                self._log("Control request rejected: bad control token")
                 reply = {"ok": False, "message": "Bad control token."}
             else:
-                reply = self.control_command(request.get("cmd", ""))
+                try:
+                    reply = self.control_command(request.get("cmd", ""))
+                except Exception:
+                    self._log_exception("Control command %r failed"
+                                        % (request.get("cmd", ""),))
+                    self._set_event("Internal error on the laptop "
+                                    "(see agent.log)")
+                    reply = {"ok": False, "message": INTERNAL_MESSAGE}
             client.sendall((json.dumps(reply) + "\n").encode("utf-8"))
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            self._log("Control request failed: %s: %s"
+                      % (type(exc).__name__, exc))
+        except Exception:
+            self._log_exception("Control request failed unexpectedly")
         finally:
             try:
                 client.close()
@@ -222,34 +320,55 @@ class MintLinkServer:
         if cmd == "status":
             code, left = self.pairing.current()
             with self._lock:
+                self._clear_stale_controller_locked()
                 connected = self._controller.device if self._controller else None
             return {"ok": True, "name": config.hostname(), "ip": config.local_ip(),
                     "port": self.actual_port, "version": VERSION,
                     "fingerprint": self.fingerprint, "pair_code": code,
                     "pair_seconds_left": left, "connected": connected,
                     "paired_count": self.devices.count(),
+                    "last_event": self.last_event,
                     "session": config.session_type(), "warnings": self.warnings()}
         if cmd == "new_code":
-            return {"ok": True, "pair_code": self.pairing.new_code(),
-                    "pair_seconds_left": 300}
+            code = self.pairing.new_code()  # the code itself is never logged
+            self._log("New pairing code created from the laptop")
+            return {"ok": True, "pair_code": code, "pair_seconds_left": 300}
         if cmd == "disconnect":
             return {"ok": True, "disconnected": self.disconnect_controller(
                 "Disconnected from the laptop")}
         if cmd == "revoke_all":
             count = self.devices.revoke_all()
+            with self._pair_retry_lock:
+                self._pair_retries.clear()  # revoked tokens stay revoked
+            self._log("All paired phones removed from the laptop (%d)"
+                      % count)
             self.disconnect_controller("Paired phones were removed on the laptop")
             return {"ok": True, "revoked": count}
+        self._log("Unknown control command: %r" % (cmd,))
         return {"ok": False, "message": "Unknown command."}
+
+    def _clear_stale_controller_locked(self):
+        """Caller must hold self._lock. Drop a dead controller claim."""
+        if self._controller is not None and not self._controller.alive:
+            self._controller = None
 
     def disconnect_controller(self, reason):
         with self._lock:
             controller, self._controller = self._controller, None
         if controller is None:
+            self._log("Disconnect requested from the laptop, but no phone "
+                      "is connected")
             return False
+        device = controller.device or "Phone"
+        controller._close_event_recorded = True
+        self._event("%s was disconnected from the laptop" % device,
+                    "Disconnect from laptop: device=%s addr=%s reason=%s"
+                    % (device, self._addr_label(controller), reason))
         try:
             controller.send_json({"t": "kicked", "reason": reason})
-        except OSError:
-            pass
+        except Exception as exc:
+            self._log("Could not send kicked message to %s: %s: %s"
+                      % (device, type(exc).__name__, exc))
         controller.close()
         return True
 
@@ -260,7 +379,10 @@ class MintLinkServer:
                 raw, addr = self._listen_sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
+                if not self._stop.is_set():
+                    self._log("Accept failed: %s: %s"
+                              % (type(exc).__name__, exc))
                 break
             threading.Thread(target=self._handle_client, args=(raw, addr),
                              daemon=True).start()
@@ -274,6 +396,7 @@ class MintLinkServer:
             conn = Connection(self, sock, addr)
             with self._lock:
                 self._connections.add(conn)
+            self._log("Connection opened from %s" % self._addr_label(conn))
             reader = FrameReader(sock.makefile("rb"))
             while conn.alive and not self._stop.is_set():
                 payload = reader.read_frame()
@@ -281,15 +404,75 @@ class MintLinkServer:
                     break
                 kind = payload[:1]
                 if kind == b"D":
-                    self._on_file_data(conn, payload[1:])
+                    try:
+                        self._on_file_data(conn, payload[1:])
+                    except Exception:
+                        # Logged with traceback, phone told, connection
+                        # stays usable; never a silent death.
+                        self._log_exception(
+                            "File data handling failed for %s"
+                            % self._addr_label(conn))
+                        self._set_event("Internal error on the laptop "
+                                        "while receiving a file "
+                                        "(see agent.log)")
+                        if conn.upload is not None:
+                            self._discard_upload(conn)
+                        conn.send_error("internal", INTERNAL_MESSAGE)
                 elif kind == b"J":
-                    if not self._on_message(conn, parse_json_frame(payload)):
+                    try:
+                        msg = parse_json_frame(payload)
+                    except Exception as exc:
+                        self._log("Bad JSON frame from %s: %s: %s"
+                                  % (self._addr_label(conn),
+                                     type(exc).__name__, exc))
+                        conn._close_event_recorded = True
+                        self._set_event("A phone sent something the "
+                                        "laptop could not understand")
+                        conn.send_error("bad_frame",
+                                        "That message was not understood.")
+                        break
+                    try:
+                        keep_open = self._on_message(conn, msg)
+                    except Exception:
+                        # _on_message already guards itself; this is the
+                        # belt-and-braces path so nothing escapes silent.
+                        self._log_exception(
+                            "Message handling failed for %s"
+                            % self._addr_label(conn))
+                        self._set_event("Internal error on the laptop "
+                                        "(see agent.log)")
+                        conn.send_error("internal", INTERNAL_MESSAGE)
+                        keep_open = True
+                    if not keep_open:
                         break
                 else:
+                    self._log("Unknown frame type from %s"
+                              % self._addr_label(conn))
+                    conn._close_event_recorded = True
+                    self._set_event("A phone sent something the laptop "
+                                    "could not understand")
                     conn.send_error("bad_frame", "Unknown frame type.")
                     break
-        except (OSError, ssl.SSLError, ProtocolError, ValueError):
-            pass
+        except (OSError, ssl.SSLError, ProtocolError, ValueError) as exc:
+            # Includes TLS handshake failures and dropped connections:
+            # expected on a LAN, but never silent any more.
+            where = self._addr_label(conn) if conn is not None \
+                else "%s:%s" % (addr[0], addr[1])
+            self._log("Connection from %s ended with error: %s: %s"
+                      % (where, type(exc).__name__, exc))
+            if conn is not None and not conn._close_event_recorded:
+                conn._close_event_recorded = True
+                device = conn.device or "A phone"
+                self._set_event("%s connection dropped (%s)"
+                                % (device, type(exc).__name__))
+        except Exception:
+            self._log_exception("Connection handling failed unexpectedly "
+                                "for %s:%s" % (addr[0], addr[1]))
+            if conn is not None:
+                conn._close_event_recorded = True
+                self._set_event("Internal error on the laptop "
+                                "(see agent.log)")
+                conn.send_error("internal", INTERNAL_MESSAGE)
         finally:
             if conn is not None:
                 self._cleanup(conn)
@@ -307,29 +490,87 @@ class MintLinkServer:
                 self._controller = None
         if conn.upload is not None:
             self._discard_upload(conn)
+        device = conn.device or "Phone"
+        self._log("Disconnect: device=%s addr=%s authenticated=%s"
+                  % (device, self._addr_label(conn), conn.authenticated))
+        if not conn._close_event_recorded:
+            if conn.authenticated:
+                self._set_event("%s disconnected" % device)
+            else:
+                self._set_event("A phone disconnected before pairing")
+
+    def _is_busy(self, conn):
+        """True if another live phone controls; clears a stale claim."""
+        with self._lock:
+            self._clear_stale_controller_locked()
+            return self._controller is not None \
+                and self._controller is not conn
 
     def _claim_controller(self, conn, device):
         """Reject-new: only one authenticated phone at a time."""
         with self._lock:
-            if self._controller is not None and self._controller is not conn \
-                    and self._controller.alive:
+            self._clear_stale_controller_locked()
+            if self._controller is not None and self._controller is not conn:
                 return False
             self._controller = conn
             conn.authenticated = True
-            conn.device = str(device or "Phone")[:80]
+            conn.device = str(device or "Phone") \
+                .replace("\r", " ").replace("\n", " ")[:80]
             return True
+
+    def _release_controller(self, conn):
+        """Undo a claim (e.g. token issuing failed after claiming)."""
+        with self._lock:
+            if self._controller is conn:
+                self._controller = None
+        conn.authenticated = False
 
     def _busy(self, conn):
         with self._lock:
+            self._clear_stale_controller_locked()
             other = self._controller.device if self._controller else "another phone"
         conn.send_error("busy", "%s is already connected. Disconnect it on "
                                 "the laptop first, then try again." % other)
 
     # -- messages -------------------------------------------------------------
     def _on_message(self, conn, msg):
-        """Return False to close the connection."""
+        """Return False to close the connection.
+
+        Any unexpected exception is logged with a traceback, recorded as
+        the last event, and answered with an "internal" error (best
+        effort); the connection stays usable if possible.
+        """
+        kind = msg.get("t") if isinstance(msg, dict) else None
+        try:
+            return self._dispatch_message(conn, msg)
+        except Exception:
+            if kind == "pair":
+                context = "Pair attempt result=internal device=%s addr=%s" % (
+                    self._device_label(msg), self._addr_label(conn))
+            elif kind == "auth":
+                context = "Auth attempt result=internal device=%s addr=%s" % (
+                    self._device_label(msg), self._addr_label(conn))
+            elif kind == "hello":
+                context = "Hello result=internal device=%s addr=%s" % (
+                    self._device_label(msg), self._addr_label(conn))
+            else:
+                context = "Message %r failed unexpectedly for %s" % (
+                    kind, self._addr_label(conn))
+            self._log_exception(context)
+            self._set_event("Internal error on the laptop (see agent.log)")
+            conn.send_error("internal", INTERNAL_MESSAGE)
+            return True
+
+    def _dispatch_message(self, conn, msg):
         kind = msg.get("t")
         if kind == "hello":
+            device = self._device_label(msg)
+            app = msg.get("app")
+            self._event(
+                "%s is trying to connect (hello)" % device,
+                "Hello from device=%s addr=%s app=%s"
+                % (device, self._addr_label(conn),
+                   app if isinstance(app, str) else "unknown"))
             conn.send_json({
                 "t": "hello_ok", "name": config.hostname(), "version": VERSION,
                 "session": config.session_type(),
@@ -341,26 +582,92 @@ class MintLinkServer:
         if kind == "auth":
             return self._on_auth(conn, msg)
         if kind == "bye":
+            self._log("Bye from device=%s addr=%s"
+                      % (conn.device or "Phone", self._addr_label(conn)))
             return False
         if not conn.authenticated:
+            self._event(
+                "A phone tried to control the laptop before pairing",
+                "Unauthenticated %r message from addr=%s"
+                % (kind, self._addr_label(conn)))
             conn.send_error("unauthenticated",
                             "Pair or sign in with a paired phone first.")
             return True
         try:
             self._on_control(conn, msg)
         except (InputError, ClipboardError, CaptureError) as exc:
+            self._log("Control %r failed for %s: %s"
+                      % (kind, conn.device or "Phone", exc))
             conn.send_error("failed", str(exc))
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError) as exc:
+            self._log("Control %r was not understood from %s: %s: %s"
+                      % (kind, conn.device or "Phone",
+                         type(exc).__name__, exc))
             conn.send_error("bad_request", "That request was not understood.")
         return True
 
+    # -- idempotent pairing retries (memory only) ---------------------------
+    @staticmethod
+    def _pair_retry_key(code, device_name):
+        if not isinstance(code, str) or not code:
+            return None
+        return hashlib.sha256((code + device_name).encode("utf-8")).hexdigest()
+
+    def _pair_retry_lookup(self, key):
+        """Same token for a same code+device retry within the TTL, else None."""
+        if key is None:
+            return None
+        now = time.monotonic()
+        with self._pair_retry_lock:
+            expired = [k for k, (_t, expiry) in self._pair_retries.items()
+                       if expiry <= now]
+            for k in expired:
+                del self._pair_retries[k]
+            entry = self._pair_retries.get(key)
+            return entry[0] if entry is not None else None
+
+    def _pair_retry_remember(self, key, token):
+        if key is None:
+            return
+        with self._pair_retry_lock:
+            self._pair_retries[key] = (
+                token, time.monotonic() + PAIR_RETRY_TTL_SECONDS)
+
+    def _pair_busy(self, conn, device):
+        self._event(
+            "Pairing from %s was refused: another phone is connected"
+            % device,
+            "Pair attempt result=busy device=%s addr=%s"
+            % (device, self._addr_label(conn)))
+        self._busy(conn)
+        return True
+
     def _on_pair(self, conn, msg):
-        with self._lock:
-            busy = self._controller is not None and self._controller is not conn \
-                and self._controller.alive
-        if busy:  # checked before consuming the single-use code
-            self._busy(conn)
+        device = self._device_label(msg)
+        raw_device = msg.get("device")
+        device_name = raw_device if isinstance(raw_device, str) \
+            and raw_device else "Phone"
+        retry_key = self._pair_retry_key(msg.get("code"), device_name)
+
+        # Idempotent retry: this code+device already paired moments ago
+        # (its pair_ok may have been lost). Return the same token even
+        # though the single-use code is consumed.
+        retry_token = self._pair_retry_lookup(retry_key)
+        if retry_token is not None:
+            if self._is_busy(conn):
+                return self._pair_busy(conn, device)
+            if not self._claim_controller(conn, device):
+                return self._pair_busy(conn, device)
+            self._event(
+                "Pairing succeeded for %s (retry, same token)" % device,
+                "Pair attempt result=ok (idempotent retry) device=%s "
+                "addr=%s" % (device, self._addr_label(conn)))
+            conn.send_json({"t": "pair_ok", "token": retry_token})
+            self._send_status(conn)
             return True
+
+        if self._is_busy(conn):  # before consuming the single-use code
+            return self._pair_busy(conn, device)
         result = self.pairing.verify(msg.get("code"))
         if result != "ok":
             messages = {
@@ -368,25 +675,70 @@ class MintLinkServer:
                 "code_expired": "The pairing code has expired. Tap New code on the laptop.",
                 "too_many_attempts": "Too many wrong codes. Tap New code on the laptop.",
             }
+            log_results = {"bad_code": "bad_code",
+                           "code_expired": "expired",
+                           "too_many_attempts": "too_many"}
+            event_texts = {
+                "bad_code": "Pairing failed for %s: wrong code" % device,
+                "code_expired": "Pairing failed for %s: code expired" % device,
+                "too_many_attempts": "Pairing failed for %s: too many "
+                                     "wrong codes" % device,
+            }
+            self._event(
+                event_texts[result],
+                "Pair attempt result=%s device=%s addr=%s"
+                % (log_results[result], device, self._addr_label(conn)))
             conn.send_error(result, messages[result])
             return True
-        token = self.devices.issue_token(msg.get("device"))
-        if not self._claim_controller(conn, msg.get("device")):
-            self._busy(conn)
+        # Claim first, then issue: a token is only created for a phone
+        # that actually became the controller.
+        if not self._claim_controller(conn, device):
+            return self._pair_busy(conn, device)
+        try:
+            token = self.devices.issue_token(device)
+        except Exception:
+            self._release_controller(conn)
+            self._log_exception(
+                "Pair attempt result=internal device=%s addr=%s "
+                "(issuing the device token failed)"
+                % (device, self._addr_label(conn)))
+            self._set_event("Pairing failed for %s: internal error on "
+                            "the laptop (see agent.log)" % device)
+            conn.send_error("internal", INTERNAL_MESSAGE)
             return True
+        # Remember before replying, so a lost pair_ok can be retried.
+        self._pair_retry_remember(retry_key, token)
+        self._event(
+            "Pairing succeeded for %s" % device,
+            "Pair attempt result=ok device=%s addr=%s"
+            % (device, self._addr_label(conn)))
         conn.send_json({"t": "pair_ok", "token": token})
         self._send_status(conn)
         return True
 
     def _on_auth(self, conn, msg):
+        device = self._device_label(msg)
         if not self.devices.verify_token(msg.get("token")):
+            self._event(
+                "Sign-in failed for %s: phone is not paired" % device,
+                "Auth attempt result=bad_token device=%s addr=%s"
+                % (device, self._addr_label(conn)))
             conn.send_error("bad_token",
                             "This phone is not paired anymore. Pair again "
                             "with the code on the laptop.")
             return True
-        if not self._claim_controller(conn, msg.get("device")):
+        if not self._claim_controller(conn, device):
+            self._event(
+                "Sign-in from %s was refused: another phone is connected"
+                % device,
+                "Auth attempt result=busy device=%s addr=%s"
+                % (device, self._addr_label(conn)))
             self._busy(conn)
             return True
+        self._event(
+            "%s connected (paired phone)" % device,
+            "Auth attempt result=ok device=%s addr=%s"
+            % (device, self._addr_label(conn)))
         conn.send_json({"t": "auth_ok", "screen": self.capture.screen_size(),
                         "session": config.session_type()})
         self._send_status(conn)
@@ -434,6 +786,8 @@ class MintLinkServer:
         elif kind == "download":
             self._on_download(conn, msg)
         else:
+            self._log("Unknown message type %r from %s"
+                      % (kind, conn.device or "Phone"))
             conn.send_error("unknown", "Unknown message type: %s" % kind)
 
     # -- streaming -------------------------------------------------------------
@@ -443,6 +797,8 @@ class MintLinkServer:
             return
         if not getattr(self.capture, "available", True):
             warnings = getattr(self.capture, "warnings", [])
+            self._log("Stream refused for %s: screen capture unavailable"
+                      % (conn.device or "Phone"))
             conn.send_error("no_screen", warnings[0] if warnings
                             else "Screen capture is not available on this laptop.")
             return
@@ -466,15 +822,33 @@ class MintLinkServer:
                 jpeg, width, height = self.capture.capture_jpeg(
                     conn.stream["scale"], conn.stream["quality"])
             except CaptureError as exc:
+                self._log("Stream capture failed for %s: %s"
+                          % (conn.device or "Phone", exc))
                 conn.send_error("no_screen", str(exc))
+                conn.stream["on"] = False
+                return
+            except Exception:
+                self._log_exception("Stream capture failed unexpectedly "
+                                    "for %s" % (conn.device or "Phone"))
+                self._set_event("Internal error on the laptop while "
+                                "streaming the screen (see agent.log)")
+                conn.send_error("internal", INTERNAL_MESSAGE)
                 conn.stream["on"] = False
                 return
             seq += 1
             try:
                 conn.send_raw(encode_video(jpeg, width, height, seq,
                                            int(time.time() * 1000)))
-            except OSError:
+            except OSError as exc:
+                self._log("Stream send failed for %s: %s: %s"
+                          % (conn.device or "Phone",
+                             type(exc).__name__, exc))
                 conn.close()
+                return
+            except Exception:
+                self._log_exception("Stream send failed unexpectedly "
+                                    "for %s" % (conn.device or "Phone"))
+                conn.stream["on"] = False
                 return
             # Adaptive: sleep only the time left in this frame's budget;
             # if capture fell behind, the next frame starts at once and
@@ -488,6 +862,8 @@ class MintLinkServer:
     def _on_action(self, conn, msg):
         name = msg.get("name")
         if name not in KNOWN:
+            self._log("Unknown action %r from %s"
+                      % (name, conn.device or "Phone"))
             conn.send_json({"t": "action_result", "name": name, "ok": False,
                             "message": "Unknown action."})
             return
@@ -507,6 +883,8 @@ class MintLinkServer:
         try:
             png = self.capture.capture_png()
         except CaptureError as exc:
+            self._log("Screenshot failed for %s: %s"
+                      % (conn.device or "Phone", exc))
             conn.send_json({"t": "action_result", "name": "screenshot",
                             "ok": False, "message": str(exc)})
             return
@@ -594,8 +972,9 @@ class MintLinkServer:
         if upload["received"] != upload["size"]:
             try:
                 os.remove(upload["tmp_path"])
-            except OSError:
-                pass
+            except OSError as exc:
+                self._log("Could not remove incomplete upload %s: %s"
+                          % (upload["tmp_path"], exc))
             conn.send_json({"t": "file_error", "id": upload["id"],
                             "message": "File arrived incomplete (%d of %d bytes)."
                                        % (upload["received"], upload["size"])})
@@ -612,9 +991,11 @@ class MintLinkServer:
             return
         try:
             upload["fh"].close()
-        except OSError:
-            pass
+        except OSError as exc:
+            self._log("Could not close discarded upload %s: %s"
+                      % (upload["tmp_path"], exc))
         try:
             os.remove(upload["tmp_path"])
-        except OSError:
-            pass
+        except OSError as exc:
+            self._log("Could not remove discarded upload %s: %s"
+                      % (upload["tmp_path"], exc))

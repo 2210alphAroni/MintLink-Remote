@@ -36,7 +36,7 @@ class MintLinkWindow:
         self.root = root
         root.title("MintLink Remote")
         root.configure(bg=CREAM)
-        root.minsize(420, 560)
+        root.minsize(420, 600)
         self._build()
         self.refresh()
         root.after(1000, self._tick)
@@ -82,6 +82,9 @@ class MintLinkWindow:
         self.connected_label = self._label(self.root, "No phone connected",
                                            13, bold=True, color=OLIVE)
         self.connected_label.pack(pady=(4, 2), **pad)
+        self.last_event_label = self._label(
+            self.root, "No phone has tried yet", 11, color=MUTED)
+        self.last_event_label.pack(pady=(0, 2), **pad)
         self.warning_label = self._label(self.root, "", 10, color="#8A5A12")
         self.warning_label.pack(**pad)
 
@@ -114,6 +117,7 @@ class MintLinkWindow:
                 text="The MintLink agent is not running. Start it with: "
                      "systemctl --user start mintlink")
             self.connected_label.config(text="Agent not running")
+            self.last_event_label.config(text="No phone has tried yet")
             return
         code = status.get("pair_code")
         if code:
@@ -133,6 +137,10 @@ class MintLinkWindow:
         self.connected_label.config(
             text=("Connected: %s" % connected) if connected
             else "No phone connected")
+        last_event = status.get("last_event")
+        self.last_event_label.config(
+            text=("Last phone attempt: %s" % last_event) if last_event
+            else "No phone has tried yet")
         warnings = status.get("warnings") or []
         self.warning_label.config(text="\n".join(warnings))
 

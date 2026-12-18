@@ -6,21 +6,17 @@ import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.os.Environment
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -97,8 +93,16 @@ class MintLinkClient(
     @Volatile private var socket: SSLSocket? = null
     @Volatile private var output: OutputStream? = null
     private var readerJob: Job? = null
+    private var writerJob: Job? = null
     private var pingJob: Job? = null
-    private val sendLock = Any()
+
+    // All socket writes go through this queue on an IO thread. Callers
+    // run on the Android main thread, where writing to a socket throws
+    // NetworkOnMainThreadException; queueing here makes send() safe to
+    // call from anywhere and keeps frames in order.
+    @Volatile private var writeQueue: Channel<ByteArray>? = null
+    @Volatile private var mailbox: ReplyMailbox? = null
+    @Volatile private var lastIp: String? = null
 
     @Volatile private var helloInfo: HelloInfo? = null
 
@@ -221,10 +225,12 @@ class MintLinkClient(
                 }
                 socket = sslSocket
                 output = sslSocket.outputStream
+                lastIp = ip
+                mailbox = ReplyMailbox()
+                startWriter(sslSocket)
                 startReader(sslSocket)
-                val helloReply = expectMessage(setOf("hello_ok"), 8000)
-                send(Protocol.hello(phoneName))
-                val hello = helloReply.await()
+                sendOrThrow(Protocol.hello(phoneName))
+                val hello = mailbox!!.await(setOf("hello_ok"), 8000)
                     ?: throw IllegalStateException("Laptop did not answer")
                 val screen = hello.optJSONObject("screen")
                 val warnings = mutableListOf<String>()
@@ -252,11 +258,34 @@ class MintLinkClient(
             }
         }
 
-    /** Returns the device token on success. */
+    /**
+     * Returns the device token on success.
+     *
+     * If the first attempt times out or the connection drops, reconnect
+     * once and resend the same code: the laptop remembers a just-paired
+     * code+phone for 60 seconds and returns the same token, so a lost
+     * pair_ok can never strand the user.
+     */
     suspend fun pair(code: String): String {
-        val expected = expectMessage(setOf("pair_ok", "error"), 10000)
-        send(Protocol.pair(code, phoneName))
-        val reply = expected.await()
+        try {
+            return pairOnce(code)
+        } catch (e: Exception) {
+            // Only a lost answer is retried; a clear laptop error
+            // (wrong/expired code, busy) is shown to the user as-is.
+            val lostAnswer = e is ConnectionClosedException ||
+                e.message?.contains("did not answer") == true
+            val ip = lastIp
+            if (!lostAnswer || ip == null) throw e
+            connect(ip, helloInfo?.fingerprint)
+            return pairOnce(code)
+        }
+    }
+
+    private suspend fun pairOnce(code: String): String {
+        val box = mailbox
+            ?: throw ConnectionClosedException("Not connected to the laptop")
+        sendOrThrow(Protocol.pair(code, phoneName))
+        val reply = box.await(setOf("pair_ok", "error"), 10000)
             ?: throw IllegalStateException("Laptop did not answer the pairing code")
         if (reply.optString("t") == "error") {
             throw IllegalStateException(
@@ -268,9 +297,10 @@ class MintLinkClient(
     }
 
     suspend fun auth(token: String) {
-        val expected = expectMessage(setOf("auth_ok", "error"), 10000)
-        send(Protocol.auth(token, phoneName))
-        val reply = expected.await()
+        val box = mailbox
+            ?: throw ConnectionClosedException("Not connected to the laptop")
+        sendOrThrow(Protocol.auth(token, phoneName))
+        val reply = box.await(setOf("auth_ok", "error"), 10000)
             ?: throw IllegalStateException("Laptop did not answer")
         if (reply.optString("t") == "error") {
             throw IllegalStateException(
@@ -309,6 +339,11 @@ class MintLinkClient(
     private fun disconnectInternal(sendBye: Boolean) {
         pingJob?.cancel()
         if (sendBye) runCatching { send(Protocol.bye()) }
+        mailbox?.close("Connection to the laptop ended")
+        mailbox = null
+        writeQueue?.close()
+        writeQueue = null
+        writerJob?.cancel()
         readerJob?.cancel()
         runCatching { socket?.close() }
         socket = null
@@ -319,13 +354,39 @@ class MintLinkClient(
 
     // ---- Sending -----------------------------------------------------------
 
+    /** Queues a frame for the IO writer thread; safe from any thread. */
     fun send(message: JSONObject) {
-        val out = output ?: return
-        val bytes = Protocol.encodeJson(message)
-        synchronized(sendLock) {
-            runCatching {
-                out.write(bytes)
-                out.flush()
+        writeQueue?.trySend(Protocol.encodeJson(message))
+    }
+
+    /**
+     * Like [send] but fails loudly when there is no live connection,
+     * so pairing never waits 10 seconds on a dead socket.
+     */
+    fun sendOrThrow(message: JSONObject) {
+        val queue = writeQueue
+            ?: throw ConnectionClosedException("Not connected to the laptop")
+        if (queue.trySend(Protocol.encodeJson(message)).isFailure) {
+            throw ConnectionClosedException("Connection to the laptop ended")
+        }
+    }
+
+    private fun startWriter(sslSocket: SSLSocket) {
+        writerJob?.cancel()
+        val queue = Channel<ByteArray>(Channel.UNLIMITED)
+        writeQueue = queue
+        writerJob = scope.launch(Dispatchers.IO) {
+            try {
+                for (bytes in queue) {
+                    val out = sslSocket.outputStream
+                    out.write(bytes)
+                    out.flush()
+                }
+            } catch (e: Exception) {
+                if (socket === sslSocket) {
+                    mailbox?.close("Connection to the laptop ended")
+                    runCatching { sslSocket.close() }
+                }
             }
         }
     }
@@ -350,11 +411,11 @@ class MintLinkClient(
                 while (true) {
                     val read = stream.read(buffer)
                     if (read <= 0) break
-                    val out = output ?: throw IllegalStateException("Disconnected")
+                    val queue = writeQueue
+                        ?: throw IllegalStateException("Disconnected")
                     val frame = Protocol.encodeData(buffer, 0, read)
-                    synchronized(sendLock) {
-                        out.write(frame)
-                        out.flush()
+                    if (queue.trySend(frame).isFailure) {
+                        throw IllegalStateException("Disconnected")
                     }
                     sent += read
                     _transfer.value = TransferProgress(name, sent, size, uploading = true)
@@ -365,25 +426,6 @@ class MintLinkClient(
     }
 
     // ---- Receiving ---------------------------------------------------------
-
-    /**
-     * Starts listening for a reply BEFORE the request is sent.
-     *
-     * The message flow has no replay, so a fast reply that arrives
-     * before a collector subscribes would be lost and the caller would
-     * time out even though the laptop answered (this broke pairing on
-     * a real phone). UNDISPATCHED subscribes synchronously, so the
-     * listener is in place before send() runs.
-     */
-    private fun expectMessage(
-        types: Set<String>,
-        timeoutMs: Long,
-    ): Deferred<JSONObject?> =
-        scope.async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeoutOrNull(timeoutMs) {
-                _messages.first { it.optString("t") in types }
-            }
-        }
 
     private fun startReader(sslSocket: SSLSocket) {
         readerJob?.cancel()
@@ -404,6 +446,8 @@ class MintLinkClient(
             } finally {
                 if (socket === sslSocket) {
                     val wasConnected = _state.value is ConnectionState.Connected
+                    mailbox?.close("Connection to the laptop ended")
+                    writeQueue?.close()
                     socket = null
                     output = null
                     pingJob?.cancel()
@@ -432,6 +476,7 @@ class MintLinkClient(
                     "file_begin" -> beginIncoming(message)
                     "file_end" -> finishIncoming()
                     "kicked" -> {
+                        mailbox?.offer(message)
                         _messages.tryEmit(message)
                         scope.launch(Dispatchers.IO) {
                             disconnectInternal(sendBye = false)
@@ -441,7 +486,10 @@ class MintLinkClient(
                             _frame.value = null
                         }
                     }
-                    else -> _messages.tryEmit(message)
+                    else -> {
+                        mailbox?.offer(message)
+                        _messages.tryEmit(message)
+                    }
                 }
             }
         }
